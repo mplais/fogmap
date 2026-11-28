@@ -409,15 +409,6 @@ function ensureRadarMap() {
     { maxZoom: 12 }
   ).addTo(leafletMap);
 
-  // Labels in their own pane ABOVE the radar so geography stays visible.
-  leafletMap.createPane("labels");
-  leafletMap.getPane("labels").style.zIndex = 650;
-  leafletMap.getPane("labels").style.pointerEvents = "none";
-  L.tileLayer(
-    "https://basemaps.cartocdn.com/rastertiles/dark_only_labels/{z}/{x}/{y}.png?key=" + CARTO_KEY,
-    { maxZoom: 12, pane: "labels" }
-  ).addTo(leafletMap);
-
   L.circleMarker(KMUX_LOC, {
     radius: 3, color: "#9acd32", fillColor: "#9acd32", fillOpacity: 1
   }).addTo(leafletMap);
