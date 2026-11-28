@@ -59,7 +59,11 @@ const PRODUCTS = [
 // -- Satellite settings --
 const SECTOR_BASE = "https://weather.cod.edu/wxdata/satellite/local/Tahoe/";
 const MAP_URL = SECTOR_BASE + "maps/Tahoe_map.png";
-const SECONDS_LIST = ["17", "19", "24", "25"];
+// Frame filenames end in a seconds value that COD changes from time to
+// time (20, 17, 19, 24, 25 have all appeared). Known values are tried
+// first; if none work, the page tries all 60 possibilities, uses the
+// one that works, and remembers it (localStorage) until the next change.
+const SECONDS_LIST = ["20", "17", "19", "24", "25"];
 
 // Focus point as fractions of the 1600x900 frame (0 = left/top).
 const FOCUS_X = 0.25;
@@ -83,6 +87,9 @@ const HOME_LOC = [37.74142144974904, -122.26064269366636];
 // Estimated from landmark measurement; refined by screenshot feedback.
 const HOME_FX = 0.260;
 const HOME_FY = 0.620;
+
+// CARTO basemap API key (free tier, required since 2026).
+const CARTO_KEY = "cb1_5hbm_1_5ba2595639bc53294c51bf88";
 
 // Reflectivity filter: anything below this dBZ value is hidden.
 // 10 removes most clear-air noise. 5 keeps more weak echo (and more
@@ -176,37 +183,95 @@ function probe(url) {
   });
 }
 
+// Known seconds values, with any previously discovered value first.
+function secsCandidates() {
+  let cached = null;
+  try { cached = localStorage.getItem("codSecs"); } catch (e) {}
+  const list = cached ? [cached] : [];
+  for (const s of SECONDS_LIST) if (!list.includes(s)) list.push(s);
+  return list;
+}
+
+function rememberSecs(s) {
+  try { localStorage.setItem("codSecs", s); } catch (e) {}
+}
+
+// Try each seconds value for one time slot; resolve with the working
+// one or null.
+async function findFrame(code, t, secsArr) {
+  for (const secs of secsArr) {
+    const url = urlHistoric(code, t, secs);
+    if (await probe(url)) return { url: url, secs: secs };
+  }
+  return null;
+}
+
 async function loadFrames() {
   const token = ++loadToken;
   const code = PRODUCTS[productIndex].code;
   const wanted = ANIMATE ? FRAME_COUNT : 1;
   const found = [];
+  let secsArr = secsCandidates();
 
-  // Find the newest timestamped frame (and older ones if animating).
-  // Timestamped files never change, so they cache perfectly.
+  const showFirst = (url, t) => {
+    errEl.style.display = "none";
+    sat.src = url;
+    statusEl.textContent = "updated " + fmtTime(t);
+  };
+
+  // Normal path: newest timestamped frame via known seconds values.
   const times = candidateTimes(FRAME_COUNT + 8);
   for (const t of times) {
     if (found.length >= wanted) break;
-    for (const secs of SECONDS_LIST) {
-      const url = urlHistoric(code, t, secs);
-      if (await probe(url)) {
-        found.push({ url: url, label: fmtTime(t) });
-        if (found.length === 1) {
-          errEl.style.display = "none";
-          sat.src = url;
-          statusEl.textContent = "updated " + fmtTime(t);
-        }
-        break;
-      }
-      if (token !== loadToken) return;
-    }
+    const hit = await findFrame(code, t, secsArr);
     if (token !== loadToken) return;
+    if (hit) {
+      found.push({ url: hit.url, label: fmtTime(t) });
+      if (found.length === 1) showFirst(hit.url, t);
+      if (hit.secs !== secsArr[0]) {
+        rememberSecs(hit.secs);
+        secsArr = secsCandidates();
+      }
+    }
   }
   if (token !== loadToken) return;
 
+  // Recovery path: known values all failed, so try every possible
+  // seconds value against the two newest time slots.
   if (found.length === 0) {
-    // Timestamp probing came up empty: fall back to the always-latest
-    // copy, whose exact time is unknown.
+    outer:
+    for (const t of times.slice(0, 2)) {
+      for (let s = 0; s < 60; s++) {
+        const ss = pad(s);
+        if (secsArr.includes(ss)) continue;
+        const url = urlHistoric(code, t, ss);
+        if (await probe(url)) {
+          if (token !== loadToken) return;
+          rememberSecs(ss);
+          found.push({ url: url, label: fmtTime(t) });
+          showFirst(url, t);
+          if (ANIMATE) {
+            for (const t2 of times) {
+              if (found.length >= wanted) break;
+              if (t2 < t) {
+                const u2 = urlHistoric(code, t2, ss);
+                if (await probe(u2)) {
+                  found.push({ url: u2, label: fmtTime(t2) });
+                }
+                if (token !== loadToken) return;
+              }
+            }
+          }
+          break outer;
+        }
+        if (token !== loadToken) return;
+      }
+    }
+  }
+  if (token !== loadToken) return;
+
+  // Last resort: the always-latest copy, whose exact time is unknown.
+  if (found.length === 0) {
     const cur = urlCurrent(code);
     const ok = await probe(cur);
     if (token !== loadToken) return;
@@ -340,8 +405,8 @@ function ensureRadarMap() {
   // contributors and (c) CARTO; radar data via Iowa Environmental
   // Mesonet, Iowa State University.
   L.tileLayer(
-    "https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png",
-    { subdomains: "abcd", maxZoom: 12 }
+    "https://basemaps.cartocdn.com/rastertiles/dark_nolabels/{z}/{x}/{y}.png?key=" + CARTO_KEY,
+    { maxZoom: 12 }
   ).addTo(leafletMap);
 
   // Labels in their own pane ABOVE the radar so geography stays visible.
@@ -349,8 +414,8 @@ function ensureRadarMap() {
   leafletMap.getPane("labels").style.zIndex = 650;
   leafletMap.getPane("labels").style.pointerEvents = "none";
   L.tileLayer(
-    "https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png",
-    { subdomains: "abcd", maxZoom: 12, pane: "labels" }
+    "https://basemaps.cartocdn.com/rastertiles/dark_only_labels/{z}/{x}/{y}.png?key=" + CARTO_KEY,
+    { maxZoom: 12, pane: "labels" }
   ).addTo(leafletMap);
 
   L.circleMarker(KMUX_LOC, {
